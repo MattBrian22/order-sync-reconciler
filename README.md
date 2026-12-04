@@ -71,6 +71,25 @@ python -m pytest              # 19 tests
    cannot reserve a real event's ID and cause its genuine delivery to be skipped.
    Repair replays use events fetched directly from the provider's event log.
 
+## How a signed webhook is processed
+
+1. The mock provider serializes the event to JSON bytes and computes an
+   HMAC-SHA256 over the timestamp, a dot, and those exact bytes. It sends
+   the body with a `t=<timestamp>,v1=<signature>` header.
+2. The receiver parses the header and checks that the timestamp is within
+   300 seconds of its clock. It recomputes the HMAC over the raw bytes and
+   checks it with `hmac.compare_digest`. Parsing and reserializing the JSON
+   first could change the bytes, even if the event data stays the same.
+3. Only a verified delivery reaches `handle_event`, which uses the event ID
+   to deduplicate deliveries and records the event in the same transaction
+   as the order update and outbox work.
+
+**Why verify before recording the event ID?** If a forged delivery could
+record a real event's ID first, the genuine delivery would be skipped as
+a duplicate and the order could stay pending after a successful payment.
+The regression test sends a forgery with the real ID, checks that no event
+was recorded, then confirms that the genuine delivery marks the order paid.
+
 ## Scenarios in the demo
 
 | Order | Scenario | What happens | Found by reconciliation |
