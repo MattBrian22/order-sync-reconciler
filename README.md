@@ -12,7 +12,7 @@ the whole system runs in one process with SQLite and no external services.
 ```bash
 python -m pip install -e ".[dev]"
 python -m ordersync.demo      # runs nine scenarios, reconciles, repairs
-python -m pytest              # 14 tests
+python -m pytest              # 19 tests
 ```
 
 ## How it fits together
@@ -34,7 +34,8 @@ python -m pytest              # 14 tests
 | `models.py` | Order states and the only transitions allowed between them |
 | `store.py` | Schema, guarded state changes, transactional outbox, audit trail |
 | `payments.py` | Mock provider with idempotency keys and an event log |
-| `webhooks.py` | De-duplicated, transactional webhook handling |
+| `signing.py` | HMAC-SHA256 signatures and timestamp verification |
+| `webhooks.py` | Signature verification and de-duplicated, transactional webhook handling |
 | `erp.py` | Mock ERP with scriptable failures (errors, timeouts after write) |
 | `sync.py` | Outbox worker: retries with backoff, dead-lettering, sync-on-ack |
 | `reconcile.py` | Three-way comparison: store vs provider vs ERP |
@@ -64,6 +65,30 @@ python -m pytest              # 14 tests
 8. **Repairs are cautious.** Every plan is shown as a dry run first. Safe actions are
    idempotent (requeue, replay). Anything that moves money or changes amounts needs a
    person's approval.
+9. **Verify signatures before recording event IDs.** Incoming deliveries are checked
+   against the raw request bytes using HMAC-SHA256 and a five-minute timestamp
+   tolerance. Rejected requests never enter `processed_webhooks`, so a forged event
+   cannot reserve a real event's ID and cause its genuine delivery to be skipped.
+   Repair replays use events fetched directly from the provider's event log.
+
+## How a signed webhook is processed
+
+1. The mock provider serializes the event to JSON bytes and computes an
+   HMAC-SHA256 over the timestamp, a dot, and those exact bytes. It sends
+   the body with a `t=<timestamp>,v1=<signature>` header.
+2. The receiver parses the header and checks that the timestamp is within
+   300 seconds of its clock. It recomputes the HMAC over the raw bytes and
+   checks it with `hmac.compare_digest`. Parsing and reserializing the JSON
+   first could change the bytes, even if the event data stays the same.
+3. Only a verified delivery reaches `handle_event`, which uses the event ID
+   to deduplicate deliveries and records the event in the same transaction
+   as the order update and outbox work.
+
+**Why verify before recording the event ID?** If a forged delivery could
+record a real event's ID first, the genuine delivery would be skipped as
+a duplicate and the order could stay pending after a successful payment.
+The regression test sends a forgery with the real ID, checks that no event
+was recorded, then confirms that the genuine delivery marks the order paid.
 
 ## Scenarios in the demo
 
@@ -129,8 +154,8 @@ The questions `repair.py` encodes:
 
 ## Limits
 
-This is a model, not production code. A real system would add webhook signature
-verification, row locking or leases for multiple workers, alerting on dead-lettered
+This is a model, not production code. A real system would add row locking or leases
+for multiple workers, alerting on dead-lettered
 items, real provider and ERP clients with timeouts, and scheduled reconciliation runs.
 Data is synthetic; no employer or client code or data is used.
 
