@@ -6,7 +6,10 @@ systems end up charging a customer twice when a request is retried.
 """
 
 import itertools
+import json
 from dataclasses import dataclass
+
+from .signing import sign
 
 
 @dataclass
@@ -18,12 +21,17 @@ class Charge:
 
 
 class MockPaymentProvider:
-    def __init__(self) -> None:
+    def __init__(self, webhook_secret: str = "whsec_test") -> None:
+        self.webhook_secret = webhook_secret
         self.charges: dict[str, Charge] = {}
         self.events: list[dict] = []          # the provider's event log
         self._by_key: dict[str, str] = {}
         self._charge_ids = itertools.count(1)
         self._event_ids = itertools.count(1)
+
+    def signed_delivery(self, event: dict, now: int) -> tuple[bytes, str]:
+        body = json.dumps(event).encode()
+        return body, sign(self.webhook_secret, body, now)
 
     def create_charge(self, order_id: str, amount_pence: int,
                       idempotency_key: str | None = None) -> Charge:

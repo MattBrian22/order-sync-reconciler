@@ -1,6 +1,6 @@
 """Handling payment provider webhooks safely.
 
-Three rules:
+Verify incoming deliveries before applying these three rules:
 1. De-duplicate by event id. Providers deliver at-least-once, so the same
    event can arrive twice.
 2. Do the state change and queue the ERP work in one transaction
@@ -10,10 +10,22 @@ Three rules:
    flag a payment for an order that is already paid instead of ignoring it.
 """
 
+import json
 import sqlite3
 
 from .models import OrderStatus
+from .signing import InvalidSignature, verify
 from .store import enqueue, get_order, log_event, transition
+
+
+def receive_webhook(
+    conn: sqlite3.Connection, body: bytes, signature_header: str, secret: str, now: int
+) -> str:
+    try:
+        verify(secret, body, signature_header, now)
+    except InvalidSignature:
+        return "rejected_bad_signature"
+    return handle_event(conn, json.loads(body))
 
 
 def handle_event(conn: sqlite3.Connection, event: dict) -> str:

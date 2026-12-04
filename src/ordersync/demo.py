@@ -1,4 +1,4 @@
-"""Runs eight synthetic scenarios end to end, then reconciles and repairs.
+"""Runs nine synthetic scenarios end to end, then reconciles and repairs.
 
     python -m ordersync.demo
 """
@@ -12,7 +12,7 @@ from .reconcile import format_report, reconcile
 from .repair import apply_repairs, plan_repairs
 from .store import connect, create_order
 from .sync import SyncWorker
-from .webhooks import handle_event
+from .webhooks import receive_webhook
 
 SCENARIOS = {
     "ORD-001": ("Happy path", 4999),
@@ -63,6 +63,7 @@ def build_world() -> World:
     erp.plan_failures("ORD-009", "create_credit_note", ["error"] * 10)
 
     # Deliver webhooks: drop ORD-004's, deliver ORD-005's twice
+    delivery_time = 0
     dropped = {e["id"] for e in provider.events if e["order_id"] == "ORD-004"}
     for event in list(provider.events):
         if event["id"] in dropped:
@@ -70,14 +71,25 @@ def build_world() -> World:
             continue
         times = 2 if event["order_id"] == "ORD-005" else 1
         for _ in range(times):
-            world.log.append(f"{event['order_id']}: {event['id']} {event['type']} -> {handle_event(conn, event)}")
+            body, header = provider.signed_delivery(event, delivery_time)
+            result = receive_webhook(conn, body, header, provider.webhook_secret, delivery_time)
+            world.log.append(f"{event['order_id']}: {event['id']} {event['type']} -> {result}")
+
+    # Simulate an incoming forgery without adding it to the provider's event log.
+    forged_event = {**provider.events[0], "id": "evt_forged", "charge_id": "ch_forged"}
+    other_provider = MockPaymentProvider(webhook_secret="wrong_secret")
+    body, header = other_provider.signed_delivery(forged_event, delivery_time)
+    result = receive_webhook(conn, body, header, provider.webhook_secret, delivery_time)
+    world.log.append(f"{forged_event['id']} {forged_event['type']} -> {result}")
 
     now = world.worker.run_until_idle(start=0)
 
     # Refund ORD-009 after it has synced
     provider.refund(conn.execute("SELECT charge_id FROM orders WHERE id = 'ORD-009'").fetchone()[0])
     refund_event = provider.events[-1]
-    world.log.append(f"ORD-009: {refund_event['id']} {refund_event['type']} -> {handle_event(conn, refund_event)}")
+    body, header = provider.signed_delivery(refund_event, now + 1)
+    result = receive_webhook(conn, body, header, provider.webhook_secret, now + 1)
+    world.log.append(f"ORD-009: {refund_event['id']} {refund_event['type']} -> {result}")
     world.worker.run_until_idle(start=now + 1)
     return world
 

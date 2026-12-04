@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from ordersync.checkout import pay_order
@@ -9,7 +11,7 @@ from ordersync.reconcile import reconcile
 from ordersync.repair import apply_repairs, plan_repairs
 from ordersync.store import connect, create_order, get_order, transition
 from ordersync.sync import SyncWorker
-from ordersync.webhooks import handle_event
+from ordersync.webhooks import handle_event, receive_webhook
 
 
 @pytest.fixture
@@ -92,6 +94,65 @@ def test_refunding_extra_charge_does_not_refund_order(env):
     provider.refund(extra.id)
     assert handle_event(conn, provider.events[-1]) == "extra_charge_refund_logged"
     assert status(conn, "A") == "paid"
+
+
+def test_valid_signed_webhook_marks_order_paid(env):
+    conn, provider, *_ = env
+    pay_order(conn, provider, "A")
+    body, header = provider.signed_delivery(provider.events[0], now=1000)
+
+    assert receive_webhook(conn, body, header, provider.webhook_secret, now=1000) == "marked_paid"
+    assert status(conn, "A") == "paid"
+
+
+def test_signed_webhook_rejects_changed_body(env):
+    conn, provider, *_ = env
+    pay_order(conn, provider, "A")
+    body, header = provider.signed_delivery(provider.events[0], now=1000)
+    changed_event = json.loads(body)
+    changed_event["amount_pence"] += 1
+    changed_body = json.dumps(changed_event).encode()
+
+    assert receive_webhook(conn, changed_body, header, provider.webhook_secret, now=1000) == (
+        "rejected_bad_signature"
+    )
+    assert status(conn, "A") == "pending"
+
+
+def test_signed_webhook_rejects_wrong_secret(env):
+    conn, provider, *_ = env
+    pay_order(conn, provider, "A")
+    body, header = provider.signed_delivery(provider.events[0], now=1000)
+
+    assert receive_webhook(conn, body, header, "wrong_secret", now=1000) == "rejected_bad_signature"
+
+
+def test_signed_webhook_rejects_stale_timestamp(env):
+    conn, provider, *_ = env
+    pay_order(conn, provider, "A")
+    body, header = provider.signed_delivery(provider.events[0], now=1000)
+
+    assert receive_webhook(conn, body, header, provider.webhook_secret, now=1301) == (
+        "rejected_bad_signature"
+    )
+
+
+def test_rejected_forgery_does_not_block_genuine_event(env):
+    conn, provider, *_ = env
+    pay_order(conn, provider, "A")
+    event = provider.events[0]
+    forged_event = {**event, "charge_id": "ch_forged"}
+    other_provider = MockPaymentProvider(webhook_secret="wrong_secret")
+    forged_body, forged_header = other_provider.signed_delivery(forged_event, now=1000)
+
+    assert receive_webhook(conn, forged_body, forged_header, provider.webhook_secret, now=1000) == (
+        "rejected_bad_signature"
+    )
+    assert conn.execute("SELECT COUNT(*) FROM processed_webhooks").fetchone()[0] == 0
+    assert status(conn, "A") == "pending"
+
+    body, header = provider.signed_delivery(event, now=1000)
+    assert receive_webhook(conn, body, header, provider.webhook_secret, now=1000) == "marked_paid"
 
 
 # --- ERP sync --------------------------------------------------------------
