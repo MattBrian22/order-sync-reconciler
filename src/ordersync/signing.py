@@ -19,12 +19,16 @@ def sign(secret: str, body: bytes, timestamp: int) -> str:
     return f"t={timestamp},v1={digest}"
 
 
-def verify(secret: str, body: bytes, header: str, now: int, tolerance: int = 300) -> None:
+def verify(secret: str, body: bytes, header: str | None, now: int, tolerance: int = 300) -> None:
+    if not header:
+        raise InvalidSignature("missing signature header")
+
     match = re.fullmatch(r"t=(-?[0-9]+),v1=([0-9a-f]{64})", header)
     if match is None:
         raise InvalidSignature("malformed signature header")
 
     timestamp, digest = match.groups()
+    # Python can reject digit strings that exceed its integer conversion limit.
     try:
         signed_at = int(timestamp)
     except ValueError as exc:

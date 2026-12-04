@@ -105,6 +105,19 @@ def test_valid_signed_webhook_marks_order_paid(env):
     assert status(conn, "A") == "paid"
 
 
+@pytest.mark.parametrize("header", [None, "", "t=" + "9" * 5000 + ",v1=" + "0" * 64],
+                         ids=["missing", "empty", "oversized_timestamp"])
+def test_webhook_rejects_invalid_signature_header(env, header):
+    conn, provider, *_ = env
+    pay_order(conn, provider, "A")
+    body, _ = provider.signed_delivery(provider.events[0], now=1000)
+
+    assert receive_webhook(conn, body, header, provider.webhook_secret, now=1000) == (
+        "rejected_bad_signature"
+    )
+    assert conn.execute("SELECT COUNT(*) FROM processed_webhooks").fetchone()[0] == 0
+
+
 def test_signed_webhook_rejects_changed_body(env):
     conn, provider, *_ = env
     pay_order(conn, provider, "A")
