@@ -19,7 +19,7 @@ from .store import enqueue, get_order, log_event, transition
 
 
 def receive_webhook(
-    conn: sqlite3.Connection, body: bytes, signature_header: str, secret: str, now: int
+    conn: sqlite3.Connection, body: bytes, signature_header: str | None, secret: str, now: int
 ) -> str:
     try:
         verify(secret, body, signature_header, now)
